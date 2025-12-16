@@ -1,5 +1,5 @@
 import requests
-from app.services.coordinator.config import settings
+from config import settings
 
 
 def translate_pdf(pdf_url: str):

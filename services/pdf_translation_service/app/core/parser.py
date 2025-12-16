@@ -1,184 +1,135 @@
-
+# app/core/parser.py
 import fitz  # PyMuPDF
-from typing import List, Tuple
+import io
+import os
+from typing import List, Dict, Any, Union, Optional
 from .blocks import (
-    Span, Line, TextBlock, ImageBlock, Page, gen_id
+    Span, Line, TextBlock, ImageBlock, MathBlock, FormulaBlock, PlaceholderBlock, Page, gen_id
 )
 
-import io
-
-
-# =====================================================
-# Helper: check if block is meaningful text
-# =====================================================
-
-def is_meaningful_text(text: str) -> bool:
-    """
-    判断提取出的文本是否有意义。
-    过滤掉大量的空白行、无效字符。
-    """
-    if not text:
-        return False
-    stripped = text.strip()
-    if stripped == "":
-        return False
-    # 排除只有符号的行，如 "—", "-"
-    if len(stripped) <= 1 and not stripped.isalnum():
-        return False
-    return True
-
-
-# =====================================================
-# PDFParser 主类
-# =====================================================
-
 class PDFParser:
-    """
-    负责 PDF 的基础解析：
-    - 提取 span / line / blocks
-    - 提取图片 bytes
-    - 返回 Page 结构（不处理公式）
-    """
-
+    """PDF 解析器，使用 PyMuPDF 将 PDF 转换为结构化块"""
+    
     def __init__(self, pdf_path: str):
         self.pdf_path = pdf_path
         self.doc = fitz.open(pdf_path)
-
-    # -----------------------------------------------------
-    # 解析 span 列表 → Line
-    # -----------------------------------------------------
-
-    def _parse_spans(self, spans) -> List[Span]:
-        parsed_spans = []
-        for s in spans:
-            parsed_spans.append(
-                Span(
-                    text=s.get("text", ""),
-                    font=s.get("font", ""),
-                    size=s.get("size", 0.0),
-                    color=s.get("color", (0, 0, 0)),
-                    bbox=s.get("bbox", (0, 0, 0, 0)),
-                )
-            )
-        return parsed_spans
-
-    # -----------------------------------------------------
-    # 解析页面文本 block → TextBlock
-    # -----------------------------------------------------
-
-    def _parse_text_blocks(self, page) -> List[TextBlock]:
-        """
-        PyMuPDF 的 page.get_text("dict") 结构：
-        {
-            "blocks": [
-                {
-                    "type": 0,     # 文本
-                    "bbox": ...
-                    "lines": [
-                        {"spans": [...], "bbox": ...}
-                    ]
-                }
-            ]
-        }
-        """
+    
+    def parse_document(self) -> List[Page]:
+        """解析整个 PDF 文档，返回页面列表"""
+        pages = []
+        for page_num in range(len(self.doc)):
+            page = self.parse_page(page_num)
+            pages.append(page)
+        return pages
+    
+    def parse_page(self, page_num: int) -> Page:
+        """解析单个页面"""
+        page = self.doc[page_num]
+        
+        # 获取页面尺寸
+        rect = page.rect
+        width, height = rect.width, rect.height
+        
+        # 解析文本块
+        text_blocks = self.parse_text_blocks(page, page_num)
+        
+        # 解析图片块
+        image_blocks = self.parse_image_blocks(page, page_num)
+        
+        # 合并所有块
+        all_blocks = text_blocks + image_blocks
+        
+        # 按位置排序
+        all_blocks.sort(key=lambda block: (block.bbox[1], block.bbox[0]))
+        
+        return Page(
+            number=page_num,
+            width=width,
+            height=height,
+            blocks=all_blocks
+        )
+    
+    def parse_text_blocks(self, page, page_num: int) -> List[TextBlock]:
+        """解析文本块"""
         text_blocks = []
-        raw = page.get_text("dict")
-
-        for b in raw["blocks"]:
-            if b["type"] != 0:
-                continue  # 忽略图片 block（我们自己处理）
-
-            lines = []
-            for line in b.get("lines", []):
-                spans = self._parse_spans(line.get("spans", []))
-                if not spans:
-                    continue
-                text_str = "".join(s.text for s in spans)
-                if not is_meaningful_text(text_str):
-                    continue
-
-                lines.append(Line(spans=spans, bbox=line.get("bbox", (0, 0, 0, 0))))
-
-            if not lines:
-                continue
-
-            text_blocks.append(
-                TextBlock(
+        
+        # 获取文本块
+        blocks = page.get_text("dict")["blocks"]
+        
+        for block in blocks:
+            if "lines" in block:  # 文本块
+                lines = []
+                for line in block["lines"]:
+                    spans = []
+                    for span in line["spans"]:
+                        # 创建 Span 对象
+                        span_obj = Span(
+                            text=span["text"],
+                            font=span.get("font", ""),
+                            size=span.get("size", 12),
+                            color=span.get("color", 0),
+                            bbox=span["bbox"],
+                            page_num=page_num
+                        )
+                        spans.append(span_obj)
+                    
+                    # 创建 Line 对象
+                    line_obj = Line(
+                        spans=spans,
+                        bbox=line["bbox"],
+                        page_num=page_num
+                    )
+                    lines.append(line_obj)
+                
+                # 创建 TextBlock 对象
+                text_block = TextBlock(
                     id=gen_id("TXT"),
                     lines=lines,
-                    bbox=b.get("bbox", (0, 0, 0, 0)),
-                    page_num=page.number,
+                    bbox=block["bbox"],
+                    page_num=page_num
                 )
-            )
-
+                text_blocks.append(text_block)
+        
         return text_blocks
-
-    # -----------------------------------------------------
-    # 提取图片 → ImageBlock
-    # -----------------------------------------------------
-
-    def _parse_images(self, page) -> List[ImageBlock]:
-        """
-        提取 PyMuPDF 嵌入图片。
-        这里不进行 OCR，也不进行过滤，交由上层 layout 决定。
-        """
-        images = []
-        img_list = page.get_images(full=True)
-
-        for img_index, img in enumerate(img_list):
+    
+    def parse_image_blocks(self, page, page_num: int) -> List[ImageBlock]:
+        """解析图片块"""
+        image_blocks = []
+        
+        # 获取图片列表
+        image_list = page.get_images(full=True)
+        
+        for img_index, img in enumerate(image_list):
+            # 获取图片引用
             xref = img[0]
-            try:
-                pix = fitz.Pixmap(self.doc, xref)
-                if pix.n < 5:
-                    img_bytes = pix.tobytes("png")
-                else:
-                    pix = fitz.Pixmap(fitz.csRGB, pix)
-                    img_bytes = pix.tobytes("png")
-
-                bbox = page.get_image_bbox(img)
-
-                images.append(
-                    ImageBlock(
-                        id=gen_id("IMG"),
-                        img_bytes=img_bytes,
-                        bbox=bbox,
-                        page_num=page.number,
-                    )
+            
+            # 提取图片数据
+            base_image = self.doc.extract_image(xref)
+            image_bytes = base_image["image"]
+            
+            # 获取图片在页面中的位置
+            img_rects = page.get_image_rects(xref)
+            if img_rects:
+                bbox = list(img_rects[0])  # 使用第一个矩形作为位置
+                
+                # 创建 ImageBlock 对象
+                image_block = ImageBlock(
+                    id=gen_id("IMG"),
+                    img_bytes=image_bytes,
+                    bbox=bbox,
+                    page_num=page_num
                 )
-            except Exception:
-                continue
-
-        return images
-
-    # -----------------------------------------------------
-    # 解析整个页面 → Page 结构
-    # -----------------------------------------------------
-
-    def parse_page(self, page_num: int) -> Page:
-        page = self.doc[page_num]
-
-        # 解析文本
-        text_blocks = self._parse_text_blocks(page)
-
-        # 提取图片
-        image_blocks = self._parse_images(page)
-
-        # 初步块列表（布局排序在 layout.py）
-        blocks = text_blocks + image_blocks
-
-        return Page(
-            number=page.number,
-            width=page.rect.width,
-            height=page.rect.height,
-            blocks=blocks,
-        )
-
-    # -----------------------------------------------------
-    # 整个文档
-    # -----------------------------------------------------
-
-    def parse_document(self) -> List[Page]:
-        pages = []
-        for i in range(len(self.doc)):
-            pages.append(self.parse_page(i))
-        return pages
+                image_blocks.append(image_block)
+        
+        return image_blocks
+    
+    def close(self):
+        """关闭 PDF 文档"""
+        if self.doc:
+            self.doc.close()
+    
+    def __enter__(self):
+        return self
+    
+    def __exit__(self, exc_type, exc_val, exc_tb):
+        self.close()

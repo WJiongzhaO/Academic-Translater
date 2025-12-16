@@ -1,9 +1,8 @@
-
-
-from typing import List, Tuple
+# app/core/layout.py
+from typing import List, Tuple, Union
 import re
 from .blocks import (
-    Span, Line, TextBlock, ImageBlock, MathBlock, PlaceholderBlock, Page, gen_id
+    Span, Line, TextBlock, ImageBlock, MathBlock, FormulaBlock, PlaceholderBlock, Page, gen_id
 )
 
 # =====================================================
@@ -19,14 +18,13 @@ INLINE_MATH_PATTERNS = [
 
 # display math 检测：由较大字体或单独行组成
 
-
 # =====================================================
 # 工具函数
 # =====================================================
 
 def text_from_line(line: Line) -> str:
+    """从Line对象提取文本字符串"""
     return "".join([s.text for s in line.spans])
-
 
 def detect_inline_math(text: str) -> List[Tuple[int, int, str]]:
     """
@@ -39,7 +37,6 @@ def detect_inline_math(text: str) -> List[Tuple[int, int, str]]:
             matches.append((m.start(), m.end(), m.group()))
     matches.sort(key=lambda x: x[0])
     return matches
-
 
 def detect_display_math(line: Line) -> bool:
     """
@@ -54,12 +51,11 @@ def detect_display_math(line: Line) -> bool:
                 return True
     return False
 
-
 # =====================================================
 # 公式替换（文字 → MathBlock）
 # =====================================================
 
-def convert_line_to_blocks(line: Line) -> List:
+def convert_line_to_blocks(line: Line) -> List[Union[TextBlock, MathBlock]]:
     """
     将包含 inline 公式的 line 分割成：
     - TextBlock
@@ -73,7 +69,7 @@ def convert_line_to_blocks(line: Line) -> List:
             id=gen_id("TXT"),
             lines=[line],
             bbox=line.bbox,
-            page_num=None  # 上层补充
+            page_num=line.page_num
         )]
 
     blocks = []
@@ -91,12 +87,14 @@ def convert_line_to_blocks(line: Line) -> List:
                             font=line.spans[0].font,
                             size=line.spans[0].size,
                             color=line.spans[0].color,
-                            bbox=line.spans[0].bbox
+                            bbox=line.spans[0].bbox,
+                            page_num=line.page_num
                         )],
-                        bbox=line.bbox
+                        bbox=line.bbox,
+                        page_num=line.page_num
                     )],
                     bbox=line.bbox,
-                    page_num=None
+                    page_num=line.page_num
                 )
             )
 
@@ -107,7 +105,7 @@ def convert_line_to_blocks(line: Line) -> List:
                 latex=expr,
                 display=False,
                 bbox=line.bbox,
-                page_num=None
+                page_num=line.page_num
             )
         )
 
@@ -124,17 +122,18 @@ def convert_line_to_blocks(line: Line) -> List:
                         font=line.spans[0].font,
                         size=line.spans[0].size,
                         color=line.spans[0].color,
-                        bbox=line.spans[0].bbox
+                        bbox=line.spans[0].bbox,
+                        page_num=line.page_num
                     )],
-                    bbox=line.bbox
+                    bbox=line.bbox,
+                    page_num=line.page_num
                 )],
                 bbox=line.bbox,
-                page_num=None
+                page_num=line.page_num
             )
         )
 
     return blocks
-
 
 # =====================================================
 # Layout Analyzer 类
@@ -173,7 +172,6 @@ class LayoutAnalyzer:
                     # inline 公式处理
                     sub_blocks = convert_line_to_blocks(line)
                     for sb in sub_blocks:
-                        sb.page_num = page.number
                         layout_blocks.append(sb)
 
             elif isinstance(b, ImageBlock):
@@ -182,14 +180,13 @@ class LayoutAnalyzer:
         # 按位置排序（top-down + left-right）
         layout_blocks.sort(key=lambda bl: (bl.bbox[1], bl.bbox[0]))
 
-        # 生产新 Page
+        # 生成新 Page
         return Page(
             number=page.number,
             width=page.width,
             height=page.height,
             blocks=layout_blocks
         )
-
 
     def process_document(self, pages: List[Page]) -> List[Page]:
         return [self.process_page(p) for p in pages]

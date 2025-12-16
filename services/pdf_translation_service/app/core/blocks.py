@@ -1,126 +1,90 @@
-
-from dataclasses import dataclass, field
-from typing import List, Optional, Tuple, Union
-import uuid
-
-# -----------------------------------------------------
-# 工具函数
-# -----------------------------------------------------
-
-def gen_id(prefix: str) -> str:
-    """生成带前缀的唯一 ID。"""
-    return f"{prefix}_{uuid.uuid4().hex[:8]}"
-
-
-# =====================================================
-# 基础结构：Span（文本最小单位）
-# =====================================================
+# app/core/blocks.py
+from dataclasses import dataclass
+from typing import Optional, List, Dict, Any, Union
 
 @dataclass
 class Span:
-    """
-    单个文本 span（来自 PDF 字符解析）
-    """
+    """表示文本中的一个字符或单词片段"""
     text: str
-    font: str = ""
-    size: float = 0.0
-    color: Tuple[int, int, int] = (0, 0, 0)
-    bbox: Tuple[float, float, float, float] = (0, 0, 0, 0)
-
-
-# =====================================================
-# Line（文本行）
-# =====================================================
+    font: str
+    size: float
+    color: str
+    bbox: List[float]  # [x0, y0, x1, y1] 表示文本的边界框
+    page_num: int
 
 @dataclass
 class Line:
+    """表示一行文本"""
     spans: List[Span]
-    bbox: Tuple[float, float, float, float]
-
-
-# =====================================================
-# TextBlock（普通文本块）
-# =====================================================
+    bbox: List[float]  # [x0, y0, x1, y1] 表示整行的边界框
+    page_num: int
 
 @dataclass
 class TextBlock:
+    """表示一个文本块，包含多行文本"""
     id: str
-    lines: List[Line] = field(default_factory=list)
-    bbox: Tuple[float, float, float, float] = (0, 0, 0, 0)
-    page_num: int = 0
+    lines: List[Line]
+    bbox: List[float]  # [x0, y0, x1, y1] 表示文本块的边界框
+    page_num: int
+    translated_text: Optional[str] = None
 
     def to_text(self) -> str:
-        """将块转换为纯文本。"""
-        return "\n".join("".join(span.text for span in line.spans) for line in self.lines)
+        """将文本块转换为纯文本"""
+        return "\n".join(["".join([s.text for s in line.spans]) for line in self.lines])
 
-
-# =====================================================
-# MathBlock（数学公式块，inline 或 display）
-# =====================================================
+@dataclass
+class FormulaBlock:
+    """表示一个公式块，包含LaTeX格式的公式"""
+    id: str
+    latex: str
+    bbox: List[float]  # [x0, y0, x1, y1] 表示公式块的边界框
+    page_num: int
+    display: bool = False  # True表示行间公式，False表示行内公式
+    translated_text: Optional[str] = None
 
 @dataclass
 class MathBlock:
+    """表示一个数学公式块，包含LaTeX格式的公式（与FormulaBlock功能相同，保持命名一致性）"""
     id: str
     latex: str
-    display: bool  # True = 行间公式，False = 行内公式
-    bbox: Tuple[float, float, float, float]
-    page_num: int = 0
-
-
-# =====================================================
-# ImageBlock（PDF 中的嵌入图片）
-# =====================================================
+    bbox: List[float]  # [x0, y0, x1, y1] 表示公式块的边界框
+    page_num: int
+    display: bool = False  # True表示行间公式，False表示行内公式
+    translated_text: Optional[str] = None
 
 @dataclass
 class ImageBlock:
+    """表示一个图片块"""
     id: str
     img_bytes: bytes
-    bbox: Tuple[float, float, float, float]
-    page_num: int = 0
-
-
-# =====================================================
-# PlaceholderBlock（占位符，用于翻译前保护对象）
-# =====================================================
+    bbox: List[float]  # [x0, y0, x1, y1] 表示图片块的边界框
+    page_num: int
+    translated_text: Optional[str] = None
 
 @dataclass
 class PlaceholderBlock:
-    id: str
-    type: str  # "MATH", "IMAGE"
-    content: Union[str, bytes]  # latex / img_bytes
-    display: bool = False
-    page_num: int = 0
+    """表示一个占位符，用于在Markdown中表示公式或图片"""
+    type: str  # "MATH" 或 "IMAGE"
+    page_num: int
+    content: str
 
     def placeholder_token(self) -> str:
-        """生成在 Markdown 中的占位符文本。"""
-        return f"<<{self.type}:{self.id}>>"
-
-
-# =====================================================
-# Page（单个页面）
-# =====================================================
+        """生成Markdown占位符"""
+        if self.type == "MATH":
+            return f"[[MATH:{self.content}]]"
+        elif self.type == "IMAGE":
+            return f"[[IMAGE:{self.content}]]"
+        return f"[[{self.type}:{self.content}]]"
 
 @dataclass
 class Page:
+    """表示一个PDF页面"""
     number: int
     width: float
     height: float
-    blocks: List[Union[TextBlock, MathBlock, ImageBlock, PlaceholderBlock]]
+    blocks: List[Union[TextBlock, FormulaBlock, MathBlock, ImageBlock, PlaceholderBlock]]
 
-
-# =====================================================
-# Document（完整 PDF 文档）
-# =====================================================
-
-@dataclass
-class Document:
-    pages: List[Page]
-
-    def all_text(self) -> str:
-        """获取所有文本块的纯文本（不含公式与占位符）。"""
-        texts = []
-        for page in self.pages:
-            for block in page.blocks:
-                if isinstance(block, TextBlock):
-                    texts.append(block.to_text())
-        return "\n".join(texts)
+def gen_id(prefix: str) -> str:
+    """生成带前缀的唯一ID"""
+    import uuid
+    return f"{prefix}_{uuid.uuid4().hex[:8]}"
